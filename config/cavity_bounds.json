@@ -1,0 +1,44 @@
+{
+  "bounds_version": "cavity_2026_r2",
+  "panel_thickness_mm": {
+    "min": 6.5,
+    "max": 26.0
+  },
+  "arch_camber_mm": {
+    "min": 2.0,
+    "max": 18.5
+  },
+  "cavity_volume_cc": {
+    "min": 1400.0,
+    "max": 5200.0
+  },
+  "silk_tension_n": {
+    "min": 12.0,
+    "max": 68.0
+  },
+  "humidity_rh_pct": {
+    "min": 20.0,
+    "max": 88.0
+  },
+  "overtone_q_factor": {
+    "min": 8.0,
+    "max": 420.0,
+    "standard_upper": 160.0,
+    "heritage_upper": 420.0
+  },
+  "heritage_wood_rules": {
+    "min_wood_age_years": 80,
+    "qualified_grades": [
+      "century_cedar",
+      "heritage_paulownia",
+      "ancient_fir"
+    ],
+    "max_sustain_sec": 18.0
+  },
+  "sensor_spike_limits": {
+    "max_accel_g": 45.0,
+    "max_tension_jump_ratio": 2.6,
+    "crack_quarantine_weight": 0.0,
+    "mild_outlier_weight": 0.25
+  }
+}

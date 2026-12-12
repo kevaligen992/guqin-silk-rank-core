@@ -1,0 +1,78 @@
+{
+  "craft_version": "tang_v2026_04",
+  "silk_origin": "huzhou_raw_mulberry",
+  "gauges": [
+    {
+      "gauge_id": "tai_gu_1",
+      "string_slot": 1,
+      "silk_strands": 108,
+      "twist_turns_per_m": 142.0,
+      "nominal_tension_n": 36.4,
+      "diameter_mm": 1.38,
+      "glue_ratio": 0.14
+    },
+    {
+      "gauge_id": "zhong_he_1",
+      "string_slot": 1,
+      "silk_strands": 120,
+      "twist_turns_per_m": 148.5,
+      "nominal_tension_n": 39.2,
+      "diameter_mm": 1.46,
+      "glue_ratio": 0.15
+    },
+    {
+      "gauge_id": "qing_shang_2",
+      "string_slot": 2,
+      "silk_strands": 96,
+      "twist_turns_per_m": 155.0,
+      "nominal_tension_n": 34.1,
+      "diameter_mm": 1.29,
+      "glue_ratio": 0.14
+    },
+    {
+      "gauge_id": "jin_hui_3",
+      "string_slot": 3,
+      "silk_strands": 84,
+      "twist_turns_per_m": 164.0,
+      "nominal_tension_n": 32.0,
+      "diameter_mm": 1.18,
+      "glue_ratio": 0.13
+    },
+    {
+      "gauge_id": "yu_zhen_4",
+      "string_slot": 4,
+      "silk_strands": 72,
+      "twist_turns_per_m": 176.0,
+      "nominal_tension_n": 29.8,
+      "diameter_mm": 1.07,
+      "glue_ratio": 0.13
+    },
+    {
+      "gauge_id": "song_feng_5",
+      "string_slot": 5,
+      "silk_strands": 60,
+      "twist_turns_per_m": 192.0,
+      "nominal_tension_n": 27.6,
+      "diameter_mm": 0.96,
+      "glue_ratio": 0.12
+    },
+    {
+      "gauge_id": "qiu_shui_6",
+      "string_slot": 6,
+      "silk_strands": 52,
+      "twist_turns_per_m": 210.0,
+      "nominal_tension_n": 25.4,
+      "diameter_mm": 0.86,
+      "glue_ratio": 0.12
+    },
+    {
+      "gauge_id": "long_yin_7",
+      "string_slot": 7,
+      "silk_strands": 44,
+      "twist_turns_per_m": 228.0,
+      "nominal_tension_n": 23.8,
+      "diameter_mm": 0.78,
+      "glue_ratio": 0.11
+    }
+  ]
+}

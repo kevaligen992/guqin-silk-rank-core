@@ -1,0 +1,16 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18559:8080"
+    environment:
+      - PYTHONPATH=/app/src
+      - GUQIN_DB_PATH=/app/data/luthier_ledger.sqlite3
+    volumes:
+      - guqin_ledger_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  guqin_ledger_data:
