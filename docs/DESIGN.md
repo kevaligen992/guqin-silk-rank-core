@@ -50,12 +50,14 @@ acoustic_diff
 
 ## 4. 持久化与并发安全 (`luthier_store`)
 
-账本使用 Python 标准库 `sqlite3` 并启用 `PRAGMA journal_mode=WAL` 与外键约束，包含四张表：
+账本使用 Python 标准库 `sqlite3` 并启用 `PRAGMA journal_mode=WAL` 与外键约束，包含六张表：
 
 - `craft_rules`：工艺规则版本与物理边界版本登记表。
-- `batch_receipts`：以 `batch_id` 为主键的幂等回执表；同 `batch_id` 且同内容摘要的重试直接命中重放返回，同 `batch_id` 但内容摘要不一致时抛出冲突异常。
-- `weight_checkpoints`：按 `(craft_version, revision)` 组织的历史参数快照；写入时校验 `expected_revision`，发现并发修改即触发乐观锁冲突。
-- `shard_events`：记录每一次批次提交与迟到琴床撤回审计日志；撤回支持同步回滚至指定权重修订号。
+- `batch_receipts`：以 `batch_id` 为主键的幂等回执表；同 `batch_id` 且同内容摘要的重试直接命中重放返回，同 `batch_id` 但内容摘要不一致时抛出冲突异常；已撤回批次的任何重传（含服务重启后）一律抛出 `RetractedBatchReplayError`（`IdempotencyConflictError` 子类，HTTP 409），不会再次生效。
+- `weight_checkpoints`：按 `(craft_version, revision)` 组织的历史参数快照；写入时校验 `expected_revision`，发现并发修改即触发乐观锁冲突。只有登记且 `active=true` 的工艺才允许经管线落盘正式检查点；停用与未登记试制工艺只产出排名与对账，不改正式权重。规则判定与检查点写入在管线锁内完成，并发换版时停用工艺无法改正式权重。
+- `shard_events`：记录每一次批次提交与迟到琴床撤回审计日志；撤回支持同步回滚至指定权重修订号，并按琴床成员匹配多琴床联合回执。
+- `reconciliation_ledger`：按 `batch_id` 记录对账结果及其签发时的基准榜摘要与修订号；批次被撤回时对应记录同步作废删除。
+- `craft_baselines`：每个工艺当前的正式基准榜摘要（排名身份序列摘要，不含分数）。正式进件提交后刷新；基准榜变化即裁定旧对账不可再用于换版，可经 `POST /guqin/reconciliations/adjudicate` 查询。
 
 ## 5. 二期演进路线
 

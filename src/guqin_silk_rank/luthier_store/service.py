@@ -13,10 +13,13 @@ from guqin_silk_rank.timbre_rank.contracts import RankerWeights
 from .contracts import (
     BatchCommitResult,
     BatchReceiptRecord,
+    CraftBaselineRecord,
     CraftRuleRecord,
     IdempotencyConflictError,
     LedgerSnapshot,
     OptimisticLockError,
+    ReconciliationLedgerRecord,
+    RetractedBatchReplayError,
     RetractionResult,
     WeightCheckpointRecord,
 )
@@ -41,6 +44,16 @@ CREATE TABLE IF NOT EXISTS weight_checkpoints (
 CREATE TABLE IF NOT EXISTS shard_events (
     event_id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id TEXT NOT NULL, bench_id TEXT NOT NULL,
     craft_version TEXT NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL, event_ts_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reconciliation_ledger (
+    batch_id TEXT PRIMARY KEY, craft_version TEXT NOT NULL,
+    baseline_digest TEXT NOT NULL, baseline_revision INTEGER NOT NULL,
+    passed INTEGER NOT NULL, exact_rank_match INTEGER NOT NULL,
+    max_abs_score_residual TEXT NOT NULL, created_at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS craft_baselines (
+    craft_version TEXT PRIMARY KEY, baseline_digest TEXT NOT NULL,
+    baseline_revision INTEGER NOT NULL, source_batch_id TEXT NOT NULL, updated_at_ms INTEGER NOT NULL
 );
 """
 
@@ -91,6 +104,13 @@ class LuthierLedgerStore:
                 (craft_version, description, bounds_version, int(active), ts),
             )
         row = self._conn.execute("SELECT * FROM craft_rules WHERE craft_version = ?", (craft_version,)).fetchone()
+        return CraftRuleRecord(row["craft_version"], row["description"], row["bounds_version"], bool(row["active"]), int(row["created_at_ms"]))
+
+    def get_craft_rule(self, craft_version: str) -> CraftRuleRecord | None:
+        """Fetch a registered craft rule, or None when the craft version was never registered."""
+        row = self._conn.execute("SELECT * FROM craft_rules WHERE craft_version = ?", (craft_version,)).fetchone()
+        if row is None:
+            return None
         return CraftRuleRecord(row["craft_version"], row["description"], row["bounds_version"], bool(row["active"]), int(row["created_at_ms"]))
 
     def _row_to_ckpt(self, row: sqlite3.Row) -> WeightCheckpointRecord:
@@ -160,6 +180,11 @@ class LuthierLedgerStore:
         """Idempotently record a batch execution receipt; reject conflicting digests."""
         existing = self._conn.execute("SELECT * FROM batch_receipts WHERE batch_id = ?", (batch_id,)).fetchone()
         if existing is not None:
+            if existing["status"] == "RETRACTED":
+                raise RetractedBatchReplayError(
+                    f"Batch '{batch_id}' was retracted (craft '{existing['craft_version']}', bench '{existing['bench_id']}') "
+                    "and cannot be replayed or take effect again"
+                )
             if existing["payload_digest"] != payload_digest:
                 raise IdempotencyConflictError(
                     f"Batch '{batch_id}' digest conflict: '{existing['payload_digest']}' != '{payload_digest}'"
@@ -184,9 +209,11 @@ class LuthierLedgerStore:
     ) -> RetractionResult:
         """Retract committed receipts for a workshop bench and optionally roll back checkpoints."""
         ts = _now_ms()
+        esc = bench_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        bench_clause = "(bench_id = ? OR bench_id LIKE ? ESCAPE '\\' OR bench_id LIKE ? ESCAPE '\\' OR bench_id LIKE ? ESCAPE '\\')"
         rows = self._conn.execute(
-            "SELECT batch_id FROM batch_receipts WHERE bench_id = ? AND craft_version = ? AND status = 'COMMITTED' ORDER BY created_at_ms ASC, batch_id ASC",
-            (bench_id, craft_version),
+            f"SELECT batch_id FROM batch_receipts WHERE {bench_clause} AND craft_version = ? AND status = 'COMMITTED' ORDER BY created_at_ms ASC, batch_id ASC",
+            (bench_id, f"{esc},%", f"%,{esc}", f"%,{esc},%", craft_version),
         ).fetchall()
         batch_ids = tuple(r["batch_id"] for r in rows)
         with self._conn:
@@ -196,6 +223,13 @@ class LuthierLedgerStore:
                     "INSERT INTO shard_events (batch_id, bench_id, craft_version, action, reason, event_ts_ms) VALUES (?, ?, ?, 'RETRACT', ?, ?)",
                     (bid, bench_id, craft_version, reason, ts),
                 )
+            if batch_ids:
+                marks = ",".join("?" for _ in batch_ids)
+                self._conn.execute(f"DELETE FROM reconciliation_ledger WHERE batch_id IN ({marks})", batch_ids)
+                self._conn.execute(
+                    f"DELETE FROM craft_baselines WHERE craft_version = ? AND source_batch_id IN ({marks})",
+                    (craft_version, *batch_ids),
+                )
             if rollback_to_revision is not None:
                 self._conn.execute(
                     "DELETE FROM weight_checkpoints WHERE craft_version = ? AND revision > ?",
@@ -204,6 +238,64 @@ class LuthierLedgerStore:
         latest = self.get_latest_checkpoint(craft_version)
         eff_rev = latest.weights.revision if latest is not None else 0
         return RetractionResult(bench_id, craft_version, batch_ids, eff_rev if rollback_to_revision is not None else None, reason)
+
+    def record_reconciliation(
+        self,
+        batch_id: str,
+        craft_version: str,
+        baseline_digest: str,
+        baseline_revision: int,
+        passed: bool,
+        exact_rank_match: bool,
+        max_abs_score_residual: Decimal,
+    ) -> ReconciliationLedgerRecord:
+        """Persist the reconciliation outcome for a committed batch, idempotent by batch_id."""
+        ts = _now_ms()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO reconciliation_ledger VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(batch_id) DO NOTHING",
+                (batch_id, craft_version, baseline_digest, baseline_revision, int(passed), int(exact_rank_match), str(max_abs_score_residual), ts),
+            )
+        rec = self.get_reconciliation_record(batch_id)
+        assert rec is not None
+        return rec
+
+    def get_reconciliation_record(self, batch_id: str) -> ReconciliationLedgerRecord | None:
+        """Fetch the persisted reconciliation record for a batch, or None if never recorded."""
+        row = self._conn.execute("SELECT * FROM reconciliation_ledger WHERE batch_id = ?", (batch_id,)).fetchone()
+        if row is None:
+            return None
+        return ReconciliationLedgerRecord(
+            row["batch_id"], row["craft_version"], row["baseline_digest"], int(row["baseline_revision"]),
+            bool(row["passed"]), bool(row["exact_rank_match"]), Decimal(row["max_abs_score_residual"]), int(row["created_at_ms"]),
+        )
+
+    def upsert_craft_baseline(
+        self, craft_version: str, baseline_digest: str, baseline_revision: int, source_batch_id: str
+    ) -> CraftBaselineRecord:
+        """Replace the official baseline ranking marker for a craft version."""
+        ts = _now_ms()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO craft_baselines VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(craft_version) DO UPDATE SET baseline_digest=excluded.baseline_digest, "
+                "baseline_revision=excluded.baseline_revision, source_batch_id=excluded.source_batch_id, "
+                "updated_at_ms=excluded.updated_at_ms",
+                (craft_version, baseline_digest, baseline_revision, source_batch_id, ts),
+            )
+        rec = self.get_craft_baseline(craft_version)
+        assert rec is not None
+        return rec
+
+    def get_craft_baseline(self, craft_version: str) -> CraftBaselineRecord | None:
+        """Fetch the current official baseline ranking marker for a craft version."""
+        row = self._conn.execute("SELECT * FROM craft_baselines WHERE craft_version = ?", (craft_version,)).fetchone()
+        if row is None:
+            return None
+        return CraftBaselineRecord(
+            row["craft_version"], row["baseline_digest"], int(row["baseline_revision"]), row["source_batch_id"], int(row["updated_at_ms"])
+        )
 
     def snapshot(self, limit: int = 25) -> LedgerSnapshot:
         """Return structured ledger view of rules, recent receipts, and latest checkpoints."""
@@ -220,4 +312,9 @@ class LuthierLedgerStore:
             ckpt = self.get_latest_checkpoint(row["craft_version"])
             if ckpt is not None:
                 ckpts[row["craft_version"]] = ckpt
-        return LedgerSnapshot(self._journal_mode, rules, receipts, ckpts)
+        baselines: dict[str, CraftBaselineRecord] = {}
+        for row in self._conn.execute("SELECT craft_version FROM craft_baselines ORDER BY craft_version ASC").fetchall():
+            baseline = self.get_craft_baseline(row["craft_version"])
+            if baseline is not None:
+                baselines[row["craft_version"]] = baseline
+        return LedgerSnapshot(self._journal_mode, rules, receipts, ckpts, baselines)

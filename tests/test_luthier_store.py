@@ -11,6 +11,7 @@ from guqin_silk_rank.luthier_store import (
     IdempotencyConflictError,
     LuthierLedgerStore,
     OptimisticLockError,
+    RetractedBatchReplayError,
 )
 from guqin_silk_rank.timbre_rank import RankerWeights
 
@@ -136,6 +137,76 @@ class TestLuthierStore(unittest.TestCase):
                 assert loaded is not None
                 self.assertEqual(loaded.weights.bias, precise_bias)
                 self.assertTrue(loaded.weights.clipped)
+
+    def test_retracted_batch_replay_rejected_and_persistent_across_reopen(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "retract.sqlite3"
+            with LuthierLedgerStore(db_file) as store:
+                store.commit_batch_receipt(
+                    "b_retract", "tang_v2026_04", "suzhou_east", "dg_1", 6, Decimal("6"), "fold_1", 1
+                )
+                res = store.retract_bench_shard("suzhou_east", "tang_v2026_04", "humidity_drift")
+                self.assertEqual(res.retracted_batch_ids, ("b_retract",))
+                with self.assertRaises(RetractedBatchReplayError):
+                    store.commit_batch_receipt(
+                        "b_retract", "tang_v2026_04", "suzhou_east", "dg_1", 6, Decimal("6"), "fold_1", 1
+                    )
+                # RetractedBatchReplayError is an IdempotencyConflictError for HTTP 409 mapping
+                with self.assertRaises(IdempotencyConflictError):
+                    store.commit_batch_receipt(
+                        "b_retract", "tang_v2026_04", "suzhou_east", "dg_1", 6, Decimal("6"), "fold_1", 1
+                    )
+            with LuthierLedgerStore(db_file) as reopened:
+                with self.assertRaises(RetractedBatchReplayError):
+                    reopened.commit_batch_receipt(
+                        "b_retract", "tang_v2026_04", "suzhou_east", "dg_1", 6, Decimal("6"), "fold_1", 1
+                    )
+                # a fresh batch on the same bench still commits normally
+                fresh = reopened.commit_batch_receipt(
+                    "b_fresh", "tang_v2026_04", "suzhou_east", "dg_2", 6, Decimal("6"), "fold_2", 1
+                )
+                self.assertFalse(fresh.replayed)
+
+    def test_retraction_matches_bench_within_multi_bench_receipts(self) -> None:
+        with LuthierLedgerStore(":memory:") as store:
+            store.commit_batch_receipt(
+                "b_multi", "tang_v2026_04", "suzhou_east,yangzhou_north", "dg_m", 8, Decimal("8"), "fold_m", 1
+            )
+            res = store.retract_bench_shard("yangzhou_north", "tang_v2026_04", "late_shard")
+            self.assertEqual(res.retracted_batch_ids, ("b_multi",))
+            with self.assertRaises(RetractedBatchReplayError):
+                store.commit_batch_receipt(
+                    "b_multi", "tang_v2026_04", "suzhou_east,yangzhou_north", "dg_m", 8, Decimal("8"), "fold_m", 1
+                )
+
+    def test_reconciliation_ledger_and_craft_baseline_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "recon.sqlite3"
+            with LuthierLedgerStore(db_file) as store:
+                rec = store.record_reconciliation("b1", "tang_v2026_04", "digest_a", 3, True, True, Decimal("0"))
+                self.assertTrue(rec.passed)
+                store.record_reconciliation("b1", "tang_v2026_04", "digest_a", 3, True, True, Decimal("0"))
+                base = store.upsert_craft_baseline("tang_v2026_04", "digest_a", 3, "b1")
+                self.assertEqual(base.source_batch_id, "b1")
+            with LuthierLedgerStore(db_file) as reopened:
+                loaded = reopened.get_reconciliation_record("b1")
+                assert loaded is not None
+                self.assertEqual(loaded.baseline_digest, "digest_a")
+                self.assertEqual(loaded.baseline_revision, 3)
+                base = reopened.get_craft_baseline("tang_v2026_04")
+                assert base is not None
+                self.assertEqual(base.baseline_digest, "digest_a")
+                self.assertIsNone(reopened.get_reconciliation_record("unknown"))
+                self.assertIsNone(reopened.get_craft_baseline("song_v2026_05"))
+
+    def test_retraction_voids_reconciliation_and_baseline_of_retracted_batches(self) -> None:
+        with LuthierLedgerStore(":memory:") as store:
+            store.commit_batch_receipt("b1", "tang_v2026_04", "suzhou_east", "dg1", 4, Decimal("4"), "f1", 1)
+            store.record_reconciliation("b1", "tang_v2026_04", "digest_1", 1, True, True, Decimal("0"))
+            store.upsert_craft_baseline("tang_v2026_04", "digest_1", 1, "b1")
+            store.retract_bench_shard("suzhou_east", "tang_v2026_04", "drift", rollback_to_revision=None)
+            self.assertIsNone(store.get_reconciliation_record("b1"))
+            self.assertIsNone(store.get_craft_baseline("tang_v2026_04"))
 
 
 if __name__ == "__main__":

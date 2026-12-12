@@ -1,13 +1,15 @@
 """SQLite WAL workshop ledger for craft versions, receipts, checkpoints, and retractions."""
 
 from .contracts import (
-    BatchCommitResult, BatchReceiptRecord, CraftRuleRecord, IdempotencyConflictError,
-    LedgerSnapshot, OptimisticLockError, RetractionResult, WeightCheckpointRecord,
+    BatchCommitResult, BatchReceiptRecord, CraftBaselineRecord, CraftRuleRecord,
+    IdempotencyConflictError, LedgerSnapshot, OptimisticLockError, ReconciliationLedgerRecord,
+    RetractedBatchReplayError, RetractionResult, WeightCheckpointRecord,
 )
 from .service import LuthierLedgerStore
 
 __all__ = [
-    "BatchCommitResult", "BatchReceiptRecord", "CraftRuleRecord", "IdempotencyConflictError",
-    "LedgerSnapshot", "LuthierLedgerStore", "OptimisticLockError", "RetractionResult",
+    "BatchCommitResult", "BatchReceiptRecord", "CraftBaselineRecord", "CraftRuleRecord",
+    "IdempotencyConflictError", "LedgerSnapshot", "LuthierLedgerStore", "OptimisticLockError",
+    "ReconciliationLedgerRecord", "RetractedBatchReplayError", "RetractionResult",
     "WeightCheckpointRecord",
 ]

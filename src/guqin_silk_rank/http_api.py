@@ -23,6 +23,7 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/guqin/store", "summary": "Inspect craft rules, receipts, and weight checkpoints"},
     {"method": "POST", "path": "/guqin/shards/retract", "summary": "Retract late workshop bench shard and roll back revision"},
     {"method": "POST", "path": "/guqin/rules", "summary": "Register or update a silk-string craft rule version"},
+    {"method": "POST", "path": "/guqin/reconciliations/adjudicate", "summary": "Adjudicate whether a recorded reconciliation still authorizes version change"},
 )
 
 
@@ -42,12 +43,23 @@ def serialize_run_report(report: PipelineRunReport) -> dict[str, Any]:
         "weights_after_revision": report.weights_after_revision,
         "weights": report.weights.as_float_dict(),
         "bias": round(float(report.weights.bias), 12),
+        "craft_registered": report.craft_registered,
+        "craft_active": report.craft_active,
+        "official_weight_committed": report.official_weight_committed,
+        "baseline_rank_digest": report.baseline_rank_digest,
+        "baseline_revision": report.baseline_revision,
+        "baseline_changed": report.baseline_changed,
+        "prior_reconciliation_usable": report.prior_reconciliation_usable,
         "reconciliation": {
             "passed": rec.passed,
             "exact_rank_match": rec.exact_rank_match,
             "top1_agreement_rate": rec.top1_agreement_rate,
             "kendall_agreement_rate": rec.kendall_agreement_rate,
             "max_abs_score_residual": str(rec.max_abs_score_residual),
+            "same_gauge_bench_swaps": list(rec.same_gauge_bench_swaps),
+            "baseline_digest": rec.baseline_digest,
+            "baseline_revision": rec.baseline_revision,
+            "usable_for_version_change": rec.usable_for_version_change,
         },
         "ranked": [
             {
@@ -133,6 +145,10 @@ class GuqinRequestHandler(BaseHTTPRequestHandler):
                         ver: {"revision": ck.weights.revision, "fold_digest": ck.fold_digest, "weights": ck.weights.as_float_dict(), "bias": round(float(ck.weights.bias), 12), "clipped": ck.weights.clipped}
                         for ver, ck in snap.latest_checkpoints.items()
                     },
+                    "craft_baselines": {
+                        ver: {"baseline_digest": bl.baseline_digest, "baseline_revision": bl.baseline_revision, "source_batch_id": bl.source_batch_id, "updated_at_ms": bl.updated_at_ms}
+                        for ver, bl in snap.craft_baselines.items()
+                    },
                 },
             )
             return
@@ -164,6 +180,31 @@ class GuqinRequestHandler(BaseHTTPRequestHandler):
                 with self.server.pipeline_lock:
                     rule = self.server.pipeline.register_rule(craft_ver, desc, bv, bool(body.get("active", True)))
                 self._send_json(HTTPStatus.CREATED, {"craft_version": rule.craft_version, "description": rule.description, "bounds_version": rule.bounds_version, "active": rule.active, "created_at_ms": rule.created_at_ms})
+                return
+            if path == "/guqin/reconciliations/adjudicate":
+                batch_id = str(body.get("batch_id", "")).strip()
+                if not batch_id:
+                    raise ValueError("Field 'batch_id' is required")
+                with self.server.pipeline_lock:
+                    try:
+                        adj = self.server.pipeline.adjudicate_reconciliation(batch_id)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"No reconciliation recorded for batch '{batch_id}'"})
+                        return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "batch_id": adj.batch_id,
+                        "craft_version": adj.craft_version,
+                        "usable_for_version_change": adj.usable_for_version_change,
+                        "reconciliation_passed": adj.reconciliation_passed,
+                        "baseline_digest": adj.baseline_digest,
+                        "baseline_revision": adj.baseline_revision,
+                        "current_baseline_digest": adj.current_baseline_digest,
+                        "current_baseline_revision": adj.current_baseline_revision,
+                        "reason": adj.reason,
+                    },
+                )
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
         except (IdempotencyConflictError, OptimisticLockError, CraftVersionConflictError) as exc:

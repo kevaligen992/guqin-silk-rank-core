@@ -51,10 +51,18 @@
 | `GET /guqin/store` | `200` | 返回已登记工艺规则、最近批次幂等回执与各工艺最新检查点 |
 | `POST /guqin/shards/retract` | `200` / `400` | 接收 `bench_id`、`craft_version`、`reason` 及可选 `rollback_to_revision`，返回被撤回批次与回滚后修订号 |
 | `POST /guqin/rules` | `201` / `400` | 接收 `craft_version`、`description` 及可选 `bounds_version`、`active`，登记或更新工艺版本 |
+| `POST /guqin/reconciliations/adjudicate` | `200` / `400` / `404` | 接收 `batch_id`，裁定该批次旧对账是否仍可用于换版，返回 `usable_for_version_change` 与 `reason` |
+
+### 2.1 进件权重提交与对账可用性规则
+
+- 仅当工艺规则已登记且 `active=true` 时，批次步进才会落盘正式权重检查点；`active=false`（停用）与未登记（试制）工艺照常完成折叠、精排与对账并返回报告，但 `official_weight_committed=false` 且正式权重修订号不变。
+- 批次回执按 `batch_id` 幂等；已撤回的批次（含重启后）重传一律返回 `409`，不会再次生效。
+- 对账比较排名时按 `(弦规, 琴床, 漆期)` 完整身份序列判定，同弦规换首选琴床会以 `same_gauge_bench_swap` 计入 `rank_mismatches` 并列入 `same_gauge_bench_swaps`。
+- 每次正式进件提交后刷新该工艺的基准榜摘要（`baseline_rank_digest`/`baseline_revision`）；若基准榜发生变化（`baseline_changed=true`），先前批次对账即不可再用于换版（`prior_reconciliation_usable=false`），可经裁定接口按 `batch_id` 查询。
 
 错误码语义：
 - `400 Bad Request`：JSON 解析失败、缺少必填字段、字段类型错误、混合工艺代次或无效窗口参数。
-- `409 Conflict`：同一 `batch_id` 携带不同内容摘要重放、乐观锁修订号冲突或工艺代次不匹配。
+- `409 Conflict`：同一 `batch_id` 携带不同内容摘要重放、撤回批次重传、乐观锁修订号冲突或工艺代次不匹配。
 
 ## 3. CLI 命令规范
 

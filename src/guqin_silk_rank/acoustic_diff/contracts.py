@@ -18,10 +18,29 @@ class RankingDiffReport:
     max_abs_score_residual: Decimal
     rank_mismatches: tuple[str, ...]
     tolerance: Decimal
+    same_gauge_bench_swaps: tuple[str, ...] = ()
+    baseline_digest: str = ""
+    baseline_revision: int = 0
+    usable_for_version_change: bool = True
 
     @property
     def passed(self) -> bool:
         return self.exact_rank_match and self.max_abs_score_residual <= self.tolerance
+
+
+@dataclass(frozen=True)
+class ReconciliationAdjudication:
+    """Verdict on whether a recorded reconciliation still authorizes a craft version change."""
+
+    batch_id: str
+    craft_version: str
+    usable_for_version_change: bool
+    reconciliation_passed: bool
+    baseline_digest: str
+    baseline_revision: int
+    current_baseline_digest: str
+    current_baseline_revision: int
+    reason: str
 
 
 @dataclass(frozen=True)

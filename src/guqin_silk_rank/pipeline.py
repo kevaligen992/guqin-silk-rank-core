@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Sequence
 
-from guqin_silk_rank.acoustic_diff.contracts import FiveStateParityReport, RankingDiffReport
+from guqin_silk_rank.acoustic_diff.contracts import FiveStateParityReport, RankingDiffReport, ReconciliationAdjudication
 from guqin_silk_rank.acoustic_diff.service import AcousticReconciler
 from guqin_silk_rank.luthier_store.contracts import CraftRuleRecord, LedgerSnapshot, RetractionResult
 from guqin_silk_rank.luthier_store.service import LuthierLedgerStore
@@ -34,6 +35,16 @@ def compute_payload_digest(raw_records: Sequence[dict[str, Any]], craft_version:
     """Compute order-insensitive SHA-256 digest for idempotent batch deduplication."""
     canonical = sorted(json.dumps(r, sort_keys=True, separators=(",", ":"), ensure_ascii=False) for r in raw_records)
     body = json.dumps({"craft_version": craft_version, "records": canonical}, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def compute_ranked_list_digest(ranked: Sequence[RankedSilkCandidate]) -> str:
+    """Compute a stable digest of the ranked identity order (gauge, bench, epoch, rank)."""
+    canonical = [
+        [r.instrument_id, r.string_slot, r.candidate_gauge_id, r.bench_id, r.lacquer_epoch_ms, r.rank]
+        for r in ranked
+    ]
+    body = json.dumps(canonical, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
@@ -109,6 +120,13 @@ class PipelineRunReport:
     ranked: tuple[RankedSilkCandidate, ...]
     reconciliation: RankingDiffReport
     weights: RankerWeights
+    craft_registered: bool = True
+    craft_active: bool = True
+    official_weight_committed: bool = True
+    baseline_rank_digest: str = ""
+    baseline_revision: int = 0
+    baseline_changed: bool = False
+    prior_reconciliation_usable: bool = True
 
 
 class GuqinSilkPipeline:
@@ -131,6 +149,7 @@ class GuqinSilkPipeline:
         self._reconciler = AcousticReconciler()
         self._hyperparams = hyperparams or RankerHyperParams()
         self._store = LuthierLedgerStore(db_path)
+        self._lock = threading.RLock()
         self._store.register_craft_rule(DEFAULT_CRAFT_VERSION, "Tang-style paulownia silk baseline", self._bounds.bounds_version, True)
 
     def close(self) -> None:
@@ -147,10 +166,32 @@ class GuqinSilkPipeline:
         return self._store
 
     def register_rule(self, craft_version: str, description: str, bounds_version: str | None = None, active: bool = True) -> CraftRuleRecord:
-        return self._store.register_craft_rule(craft_version, description, bounds_version or self._bounds.bounds_version, active)
+        with self._lock:
+            return self._store.register_craft_rule(craft_version, description, bounds_version or self._bounds.bounds_version, active)
 
     def retract_bench(self, bench_id: str, craft_version: str, reason: str, rollback_to_revision: int | None = None) -> RetractionResult:
-        return self._store.retract_bench_shard(bench_id, craft_version, reason, rollback_to_revision)
+        with self._lock:
+            return self._store.retract_bench_shard(bench_id, craft_version, reason, rollback_to_revision)
+
+    def adjudicate_reconciliation(self, batch_id: str) -> ReconciliationAdjudication:
+        """Adjudicate whether a recorded reconciliation still authorizes a craft version change."""
+        with self._lock:
+            rec = self._store.get_reconciliation_record(batch_id)
+            if rec is None:
+                raise KeyError(f"No reconciliation recorded for batch '{batch_id}'")
+            baseline = self._store.get_craft_baseline(rec.craft_version)
+            cur_digest = baseline.baseline_digest if baseline is not None else ""
+            cur_rev = baseline.baseline_revision if baseline is not None else 0
+            if not rec.passed:
+                usable, reason = False, "reconciliation_failed"
+            elif cur_digest != rec.baseline_digest:
+                usable, reason = False, "baseline_ranking_changed"
+            else:
+                usable, reason = True, "baseline_current"
+            return ReconciliationAdjudication(
+                rec.batch_id, rec.craft_version, usable, rec.passed,
+                rec.baseline_digest, rec.baseline_revision, cur_digest, cur_rev, reason,
+            )
 
     def store_snapshot(self, limit: int = 25) -> LedgerSnapshot:
         return self._store.snapshot(limit=limit)
@@ -189,24 +230,78 @@ class GuqinSilkPipeline:
         ref_step = ref_ranker.apply_accumulated_step(curr_w, folded_state=folded)
         ranked_mb = ranker.score_and_rank(shielded.items, step.weights_after)
         diff = self._reconciler.reconcile_rankings(ref_ranker.score_and_rank(shielded.items, ref_step.weights_after), ranked_mb)
+        rank_digest = compute_ranked_list_digest(ranked_mb)
 
-        commit = self._store.commit_batch_receipt(
-            batch_id, craft_version, primary_bench, digest, ingested.stats.total_received,
-            folded.total_weight, folded.digest_sha256, step.weights_after.revision,
-        )
-        final_w = curr_w
-        if not commit.replayed and step.weights_after.revision > curr_w.revision:
-            self._store.save_checkpoint(step.weights_after, exp_rev, folded.digest_sha256)
-            final_w = step.weights_after
-        elif commit.replayed:
-            reloaded = self._store.get_latest_checkpoint(craft_version)
-            final_w = reloaded.weights if reloaded is not None else curr_w
+        with self._lock:
+            rule = self._store.get_craft_rule(craft_version)
+            craft_registered = rule is not None
+            craft_active = bool(rule.active) if rule is not None else False
+            official = craft_registered and craft_active
+            prev_baseline = self._store.get_craft_baseline(craft_version)
+
+            will_step = official and step.weights_after.revision > curr_w.revision
+            receipt_revision = step.weights_after.revision if will_step else curr_w.revision
+            commit = self._store.commit_batch_receipt(
+                batch_id, craft_version, primary_bench, digest, ingested.stats.total_received,
+                folded.total_weight, folded.digest_sha256, receipt_revision,
+            )
+            final_w = curr_w
+            weight_committed = False
+            baseline_changed = False
+            if commit.replayed:
+                reloaded = self._store.get_latest_checkpoint(craft_version)
+                final_w = reloaded.weights if reloaded is not None else curr_w
+                cur_baseline = self._store.get_craft_baseline(craft_version)
+                baseline_digest = cur_baseline.baseline_digest if cur_baseline is not None else ""
+                baseline_revision = cur_baseline.baseline_revision if cur_baseline is not None else 0
+                stored_rec = self._store.get_reconciliation_record(batch_id)
+                usable = (
+                    bool(stored_rec.passed) and stored_rec.baseline_digest == baseline_digest
+                    if stored_rec is not None
+                    else bool(diff.passed)
+                )
+                prior_usable = usable
+            else:
+                if will_step:
+                    self._store.save_checkpoint(step.weights_after, exp_rev, folded.digest_sha256)
+                    final_w = step.weights_after
+                    weight_committed = True
+                if official and ranked_mb:
+                    baseline_changed = prev_baseline is not None and prev_baseline.baseline_digest != rank_digest
+                    self._store.upsert_craft_baseline(craft_version, rank_digest, final_w.revision, batch_id)
+                    baseline_digest, baseline_revision = rank_digest, final_w.revision
+                else:
+                    baseline_digest = prev_baseline.baseline_digest if prev_baseline is not None else ""
+                    baseline_revision = prev_baseline.baseline_revision if prev_baseline is not None else 0
+                prior_usable = True
+                if prev_baseline is not None:
+                    prior_rec = self._store.get_reconciliation_record(prev_baseline.source_batch_id)
+                    if prior_rec is not None:
+                        prior_usable = bool(prior_rec.passed) and prior_rec.baseline_digest == baseline_digest
+                usable = bool(diff.passed)
+                self._store.record_reconciliation(
+                    batch_id, craft_version, baseline_digest, baseline_revision,
+                    diff.passed, diff.exact_rank_match, diff.max_abs_score_residual,
+                )
+            diff = replace(
+                diff,
+                baseline_digest=baseline_digest,
+                baseline_revision=baseline_revision,
+                usable_for_version_change=usable,
+            )
 
         return PipelineRunReport(
             batch_id, craft_version, commit.replayed, folded.digest_sha256,
             ingested.stats.active_count, ingested.stats.total_received - ingested.stats.active_count,
             shielded.summary.quarantined_count, shielded.summary.heritage_preserved_count,
             curr_w.revision, final_w.revision, ranked_mb, diff, final_w,
+            craft_registered=craft_registered,
+            craft_active=craft_active,
+            official_weight_committed=weight_committed,
+            baseline_rank_digest=baseline_digest,
+            baseline_revision=baseline_revision,
+            baseline_changed=baseline_changed,
+            prior_reconciliation_usable=prior_usable,
         )
 
     def run_five_state_audit(

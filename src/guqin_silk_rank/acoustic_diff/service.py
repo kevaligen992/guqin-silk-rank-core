@@ -58,13 +58,21 @@ class AcousticReconciler:
 
         top1 = concordant = pairs = 0
         mismatches: list[str] = []
+        bench_swaps: list[str] = []
         for gkey in sorted(ref_groups):
             rl = sorted(ref_groups[gkey], key=lambda x: x.rank)
             cl = sorted(cand_groups[gkey], key=lambda x: x.rank)
-            ro, co = [x.candidate_gauge_id for x in rl], [x.candidate_gauge_id for x in cl]
-            top1 += int(bool(ro and co and ro[0] == co[0]))
-            if ro != co:
-                mismatches.append(f"{gkey[0]}#slot{gkey[1]}:{ro}!={co}")
+            r_ids = [(x.candidate_gauge_id, x.bench_id, x.lacquer_epoch_ms) for x in rl]
+            c_ids = [(x.candidate_gauge_id, x.bench_id, x.lacquer_epoch_ms) for x in cl]
+            r_gauges = [g for g, _, _ in r_ids]
+            c_gauges = [g for g, _, _ in c_ids]
+            top1 += int(bool(r_ids and c_ids and r_ids[0] == c_ids[0]))
+            if r_ids != c_ids:
+                if r_gauges == c_gauges:
+                    bench_swaps.append(f"{gkey[0]}#slot{gkey[1]}")
+                    mismatches.append(f"{gkey[0]}#slot{gkey[1]}:same_gauge_bench_swap:{r_ids}!={c_ids}")
+                else:
+                    mismatches.append(f"{gkey[0]}#slot{gkey[1]}:{r_gauges}!={c_gauges}")
             cpos = {(x.candidate_gauge_id, x.bench_id, x.lacquer_epoch_ms): i for i, x in enumerate(cl)}
             for i in range(len(rl)):
                 for j in range(i + 1, len(rl)):
@@ -83,6 +91,7 @@ class AcousticReconciler:
             max_res,
             tuple(mismatches),
             score_tolerance,
+            same_gauge_bench_swaps=tuple(bench_swaps),
         )
 
     def _run_topology(

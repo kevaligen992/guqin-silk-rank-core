@@ -80,6 +80,28 @@ class TestAcousticDiff(unittest.TestCase):
         self.assertFalse(diff.passed)
         self.assertTrue(diff.rank_mismatches[0].startswith("key_set_mismatch"))
 
+    def test_reconcile_rankings_recognizes_same_gauge_bench_swap(self) -> None:
+        ref = [
+            RankedSilkCandidate("qin_1", 1, "tai_gu_1", "suzhou_east", 1000, Decimal("0.90"), 1, False, False, Decimal("1")),
+            RankedSilkCandidate("qin_1", 1, "tai_gu_1", "yangzhou_north", 1000, Decimal("0.80"), 2, False, False, Decimal("1")),
+        ]
+        swapped = [
+            RankedSilkCandidate("qin_1", 1, "tai_gu_1", "yangzhou_north", 1000, Decimal("0.90"), 1, False, False, Decimal("1")),
+            RankedSilkCandidate("qin_1", 1, "tai_gu_1", "suzhou_east", 1000, Decimal("0.80"), 2, False, False, Decimal("1")),
+        ]
+        diff = AcousticReconciler().reconcile_rankings(ref, swapped)
+        self.assertFalse(diff.passed)
+        self.assertFalse(diff.exact_rank_match)
+        self.assertEqual(diff.same_gauge_bench_swaps, ("qin_1#slot1",))
+        self.assertIn("same_gauge_bench_swap", diff.rank_mismatches[0])
+        self.assertEqual(diff.top1_agreement_rate, 0.0)
+
+        identical = AcousticReconciler().reconcile_rankings(ref, list(reversed(ref)))
+        self.assertTrue(identical.passed)
+        self.assertTrue(identical.exact_rank_match)
+        self.assertEqual(identical.same_gauge_bench_swaps, ())
+        self.assertEqual(identical.top1_agreement_rate, 1.0)
+
     def test_scaling_benchmark_measures_throughput_p95_and_peak_memory(self) -> None:
         reconciler = AcousticReconciler()
         report = reconciler.run_scaling_benchmark(

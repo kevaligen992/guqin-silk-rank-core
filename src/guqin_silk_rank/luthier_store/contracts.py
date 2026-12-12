@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 
 from guqin_silk_rank.timbre_rank.contracts import RankerWeights
@@ -10,6 +10,10 @@ from guqin_silk_rank.timbre_rank.contracts import RankerWeights
 
 class IdempotencyConflictError(RuntimeError):
     """Raised when the same batch_id is retried with a different payload digest."""
+
+
+class RetractedBatchReplayError(IdempotencyConflictError):
+    """Raised when a previously retracted batch is resubmitted; retraction is terminal."""
 
 
 class OptimisticLockError(RuntimeError):
@@ -73,6 +77,31 @@ class RetractionResult:
 
 
 @dataclass(frozen=True)
+class ReconciliationLedgerRecord:
+    """Persisted reconciliation outcome bound to the official baseline it was issued against."""
+
+    batch_id: str
+    craft_version: str
+    baseline_digest: str
+    baseline_revision: int
+    passed: bool
+    exact_rank_match: bool
+    max_abs_score_residual: Decimal
+    created_at_ms: int
+
+
+@dataclass(frozen=True)
+class CraftBaselineRecord:
+    """Current official baseline ranking marker used for version-change adjudication."""
+
+    craft_version: str
+    baseline_digest: str
+    baseline_revision: int
+    source_batch_id: str
+    updated_at_ms: int
+
+
+@dataclass(frozen=True)
 class LedgerSnapshot:
     """Summary view of the SQLite WAL ledger state for inspection endpoints."""
 
@@ -80,3 +109,4 @@ class LedgerSnapshot:
     rules: tuple[CraftRuleRecord, ...]
     recent_receipts: tuple[BatchReceiptRecord, ...]
     latest_checkpoints: dict[str, WeightCheckpointRecord]
+    craft_baselines: dict[str, CraftBaselineRecord] = field(default_factory=dict)

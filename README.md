@@ -37,17 +37,18 @@ PYTHONPATH=src python3 -m guqin_silk_rank serve --host 127.0.0.1 --port 18559 --
 3. `warp_shield`：基于 `config/cavity_bounds.json` 物理边界隔离面板开裂与拾音器加速度尖峰，同时保留百年老杉/古桐高共振长尾珍稀琴坯。
 4. `overtone_fold`：规范键排序配合 50 位精度 `Decimal` 锚点平移中心矩归约，实现跨琴床分片的可结合、可交换合并，抵御 `1e9 + delta` 大偏移抵消。
 5. `timbre_rank`：工艺代次锁定的丝弦音色精排模型，提供微批梯度累积、工艺换版强制清零、L2 梯度范数裁剪与确定性平分决胜排序。
-6. `luthier_store`：SQLite WAL 持久化账本，管理工艺版本表、批次幂等去重回执、乐观锁权重检查点与迟到琴床撤回回滚。
-7. `acoustic_diff`：批前/批后精排一致性与分数残差对账、五态等价对拍验证器以及线性扩展基准。
+6. `luthier_store`：SQLite WAL 持久化账本，管理工艺版本表、批次幂等去重回执（撤回批次重传含重启后一律拒绝）、乐观锁权重检查点、迟到琴床撤回回滚，以及对账台账与工艺基准榜。
+7. `acoustic_diff`：批前/批后精排一致性与分数残差对账（按 `(弦规, 琴床, 漆期)` 身份序列判定，可识别同弦规换首选琴床）、五态等价对拍验证器以及线性扩展基准。
 
 ## HTTP 诊断接口概览
 
 - `GET /healthz`：服务存活与 SQLite WAL 日志模式探针。
 - `GET /routes`：返回全部已注册接口清单。
-- `POST /guqin/strings/rank`：接入候选项批次并完成缩放、降权隔离、微批步进、账本落盘与精排返回。
+- `POST /guqin/strings/rank`：接入候选项批次并完成缩放、降权隔离、微批步进、账本落盘与精排返回；仅登记且启用的工艺会提交正式权重，停用/未登记工艺只产出排名与对账。
 - `GET /guqin/store`：查看工艺版本规则、最近批次幂等回执与各工艺最新检查点。
 - `POST /guqin/shards/retract`：撤回迟到或异常琴床分片并可选回滚权重修订号。
 - `POST /guqin/rules`：注册或更新丝弦择配工艺规则版本。
+- `POST /guqin/reconciliations/adjudicate`：裁定指定批次的旧对账是否仍可用于换版。
 
 详细设计与接口契约见 [docs/DESIGN.md](docs/DESIGN.md) 与 [docs/SPEC.md](docs/SPEC.md)。
 

@@ -4,6 +4,7 @@ from .contracts import (
     FiveStateParityReport,
     ModeOutcome,
     RankingDiffReport,
+    ReconciliationAdjudication,
     ScalingBenchmarkReport,
     ScalingProbePoint,
 )
@@ -14,6 +15,7 @@ __all__ = [
     "FiveStateParityReport",
     "ModeOutcome",
     "RankingDiffReport",
+    "ReconciliationAdjudication",
     "ScalingBenchmarkReport",
     "ScalingProbePoint",
     "compute_percentile_ms",
